@@ -1,0 +1,11 @@
+My name is Lama.
+I'm currently learning about cloud computing, AI, and DevOps.
+
+My career goal is to become a Software Engineer, for futher plan I want to be a teachcer.
+I'm especially interested in automation, infrastructure as code, machine learning, and System Design.
+
+I have experience with Python, Cloud computing, JavaScript, AWS, K8S, Docker, ReactJS, TypeScript, .NET, Java, PostgreSQL, MSSQL, AI Vision like YOLOv8, ultralytics.
+I'm currently building this projects to grow my hands-on skills.
+
+For fun, I enjoy playing guitar, reading sci-fi novels and volleyball.
+A fun fact about me is my sleep schedule is a chaos.
