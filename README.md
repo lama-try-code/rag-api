@@ -1,85 +1,77 @@
 # RAG API
 
-Simple Retrieval-Augmented Generation (RAG) API project for local learning and experimentation.
+A small, fully local Retrieval-Augmented Generation (RAG) service. No external API calls and no API keys:
 
-## Overview
+- **FastAPI** serves the HTTP API
+- **ChromaDB** (persistent, on disk) stores chunks and their embeddings
+- **Ollama** runs the models locally: `nomic-embed-text` for embeddings and `qwen2.5:0.5b` for answers
 
-This repository provides a backend API structure for:
+Input is plain text. Chunks are tagged with the submitting user's name, so questions can be scoped to one user's documents.
 
-- Ingesting documents
-- Building/querying a vector index
-- Returning context-aware answers from an LLM
+## How it works
 
-## Project Scope
+1. `POST /documents` splits the text on blank lines, drops empty chunks, embeds each chunk and stores it with `source = user_name`.
+2. `GET /ask` retrieves the top-k most similar chunks (optionally filtered to one user), builds a prompt with that context, and asks the local model. If the context is not enough, the prompt tells the model to answer "I don't know".
 
-This README focuses only on running and working with the project code.
+Chunk ids are a hash of the user name and the chunk text and are written with `upsert`, so sending the same text again does not create duplicates and different chunks never collide.
 
-- Includes: source code workflow, installation, run, and development usage
-- Excludes: Git setup instructions and virtual environment-only guides
+## Endpoints
 
-## Requirements
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/documents` | Body: `{"user_name": "...", "content": "..."}`. Stores the chunks. Returns 400 if the content has no text. |
+| `GET` | `/ask?question=...&user=...` | Answers from the stored chunks. `user` is optional and limits retrieval to that user's chunks. |
+| `GET` | `/health` | Service status and number of stored chunks. |
 
-- Python 3.10+
-- pip
-- API key(s) for your selected model/provider (if required by your implementation)
+Interactive docs are at `http://localhost:8000/docs` while the API is running.
 
-## Install Dependencies
+## Run with Docker (Ollama + API)
 
 ```bash
+docker compose up --build
+```
+
+The first start pulls both models into a volume, which can take a few minutes. The API is then on `http://localhost:8000`.
+
+## Run locally
+
+Requires Python 3.10+ and [Ollama](https://ollama.com) running on `localhost:11434`.
+
+```bash
+ollama pull nomic-embed-text
+ollama pull qwen2.5:0.5b
+
 pip install -r requirements.txt
+uvicorn main:app --reload
 ```
 
-## Environment Variables
-
-Create a `.env` file in the project root and define values used by the app. Typical fields:
-
-```env
-OPENAI_API_KEY=your_key_here
-MODEL_NAME=your_model
-EMBEDDING_MODEL=your_embedding_model
-```
-
-Use only variables that exist in your codebase.
-
-## Run the API
-
-If the project uses FastAPI/uvicorn:
+## Try it
 
 ```bash
-uvicorn app.main:app --reload
+curl -X POST http://localhost:8000/documents \
+  -H "Content-Type: application/json" \
+  -d '{"user_name": "lama", "content": "I work with Python and AWS.\n\nI play volleyball."}'
+
+curl "http://localhost:8000/ask?question=What%20does%20Lama%20work%20with%3F&user=lama"
 ```
 
-Adjust module path (`app.main:app`) to match your actual entrypoint.
+Optional: `python knowledge_base.py` loads `example.txt` into the same collection (safe to run more than once).
 
-## Typical RAG Flow
+## Configuration
 
-1. Load documents into the system
-2. Split/chunk text
-3. Generate embeddings
-4. Store embeddings in vector database
-5. Query API with a question
-6. Retrieve relevant chunks + generate final answer
+Environment variables, all optional:
 
-## Suggested Endpoints (example)
+| Variable | Default |
+|---|---|
+| `OLLAMA_URL` | `http://localhost:11434` |
+| `EMBEDDING_MODEL` | `nomic-embed-text` |
+| `GENERATION_MODEL` | `qwen2.5:0.5b` |
+| `CHROMA_PATH` | `./chromadb` |
+| `COLLECTION_NAME` | `example_collection` |
+| `TOP_K` | `3` |
 
-- `POST /ingest` – add new documents
-- `POST /query` – ask questions using retrieved context
-- `GET /health` – service status
+## Limitations
 
-Update endpoint list to match implemented routes.
-
-## Development Notes
-
-- Keep large raw data files outside versioned source folders when possible
-- Validate chunk size and top-k retrieval for better answer quality
-- Log retrieval context during debugging
-
-## Troubleshooting
-
-- **Import errors**: ensure all dependencies are installed from `requirements.txt`
-- **Model/auth errors**: verify API keys and model names in `.env`
-- **No relevant answers**: review chunking strategy, embedding model, and retrieval parameters
-
-## License
-
-Add your preferred license information here.
+- Chunking is by blank lines only, so a very long paragraph becomes one large chunk.
+- `qwen2.5:0.5b` is small and fast but can answer poorly; set `GENERATION_MODEL` to a larger Ollama model for better quality.
+- There is no authentication: `user_name` scopes retrieval but is not a security boundary.

@@ -1,0 +1,40 @@
+# Ollama + API. First start pulls the two models once (stored in the ollama volume).
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  model-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/sh", "-c", "ollama pull nomic-embed-text && ollama pull qwen2.5:0.5b"]
+    restart: "no"
+
+  api:
+    build: .
+    depends_on:
+      model-pull:
+        condition: service_completed_successfully
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      CHROMA_PATH: /data/chromadb
+    volumes:
+      - chroma:/data
+    ports:
+      - "8000:8000"
+
+volumes:
+  ollama:
+  chroma:

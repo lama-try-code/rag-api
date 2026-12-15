@@ -1,16 +1,27 @@
-from fastapi import FastAPI
-import ollama 
+import hashlib
+import os
+from typing import Optional
+
 import chromadb
+import ollama
 from chromadb.utils.embedding_functions.ollama_embedding_function import OllamaEmbeddingFunction
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-app = FastAPI()
+# Configuration (override with environment variables; defaults suit a local run)
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
+GENERATION_MODEL = os.getenv("GENERATION_MODEL", "qwen2.5:0.5b")
+CHROMA_PATH = os.getenv("CHROMA_PATH", "./chromadb")
+COLLECTION_NAME = os.getenv("COLLECTION_NAME", "example_collection")
+TOP_K = int(os.getenv("TOP_K", "3"))
 
-client = chromadb.PersistentClient(path="./chromadb")
+app = FastAPI(title="RAG API", description="Local RAG service: FastAPI + ChromaDB + Ollama")
 
-ef = OllamaEmbeddingFunction(model_name="nomic-embed-text", url="http://localhost:11434")
-
-collection = client.get_or_create_collection("example_collection", embedding_function=ef)
+client = chromadb.PersistentClient(path=CHROMA_PATH)
+ef = OllamaEmbeddingFunction(model_name=EMBEDDING_MODEL, url=OLLAMA_URL)
+collection = client.get_or_create_collection(COLLECTION_NAME, embedding_function=ef)
+llm = ollama.Client(host=OLLAMA_URL)
 
 
 class DocumentSubmission(BaseModel):
@@ -18,56 +29,61 @@ class DocumentSubmission(BaseModel):
     content: str
 
 
+def chunk_id(user_name: str, chunk: str) -> str:
+    """Deterministic id from user + chunk text, so re-submitting the same content
+    never collides with other chunks and never duplicates (upsert is idempotent)."""
+    digest = hashlib.sha256(f"{user_name}\n{chunk}".encode("utf-8")).hexdigest()
+    return f"{user_name}_{digest[:16]}"
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "collection": COLLECTION_NAME, "chunks": collection.count()}
+
+
 @app.post("/documents")
 def add_document(submission: DocumentSubmission):
-    #split the content into chunks by double newlines and remove empty chunks
+    # Split the content into chunks by blank lines and drop empty chunks
     chunks = [chunk.strip() for chunk in submission.content.split("\n\n") if chunk.strip()]
-    #add the chunks to the collection
-    collection.add(
-        ids=[f"{submission.user_name}_{i}" for i in range(len(chunks))],
-        documents=chunks,
-        metadatas=[
-            {"source": f"{submission.user_name}"} for _ in range(len(chunks))
-        ]
+    if not chunks:
+        raise HTTPException(status_code=400, detail="content has no non-empty text")
+
+    # De-duplicate within the request, keeping order, so one id appears once
+    ids = [chunk_id(submission.user_name, c) for c in chunks]
+    unique = dict(zip(ids, chunks))
+
+    collection.upsert(
+        ids=list(unique.keys()),
+        documents=list(unique.values()),
+        metadatas=[{"source": submission.user_name} for _ in unique],
     )
     return {
-        "message": f"Added {len(chunks)} chunks from {submission.user_name} to the collection 'example_collection'",
+        "message": f"Stored {len(unique)} chunks from {submission.user_name} in '{COLLECTION_NAME}'",
         "user_name": submission.user_name,
-        "num_chunks": len(chunks)
-    }    
+        "num_chunks": len(unique),
+    }
 
-#ask endpoint follow the RAG definition: Retrived - Augmented - Generate
+
+# /ask follows the RAG flow: Retrieve -> Augment -> Generate
 @app.get("/ask")
-async def ask_question(question: str, user: str = None):
-   #3 Step for RAG: Retrieve, Augment, Generate
-   #Step 1.1: check if the user parameter is provided, if so, filter the collection by the user metadata
-    query_params = {
-      "query_texts": [question],
-      "n_results": 3
-    }
-
-   #if user name provided => search only in the chunks added by that user
+def ask_question(question: str, user: Optional[str] = None):
+    # Step 1: retrieve the most relevant chunks (optionally only this user's chunks)
+    query_params = {"query_texts": [question], "n_results": TOP_K}
     if user:
-        query_params["where"] = {"source": user} #ChromaDB metadata filter syntax: https://docs.trychroma.com/usage/metadata-filtering
-
-   #Step 1: retrive relevant chunks from the collection based on the question (search ChromaDB)
+        # ChromaDB metadata filter: https://docs.trychroma.com/usage/metadata-filtering
+        query_params["where"] = {"source": user}
     results = collection.query(**query_params)
+    context = "\n\n".join(results["documents"][0])
 
-    #combine the retrieved chunks into a single context string
-    context = "\n\n".join([doc for doc in results["documents"][0]])
+    # Step 2: augment the question with the retrieved context
+    augmented_prompt = (
+        "Use the following context to answer the question. "
+        'If the context does not contain enough information, say "I don\'t know".\n\n'
+        f"Context: {context}\n"
+        f"Question: {question}"
+    )
 
-    #Step 2: augment the question with the retrieved context and send it to Ollama for generating an answer
-    augmented_prompt = f"""Use the following context to answer the question. If the context does not contain enough information, say "I don't know".
-    
-    Context: {context}
-    Question: {question}"""
+    # Step 3: generate the answer with the local model
+    response = llm.chat(model=GENERATION_MODEL, messages=[{"role": "user", "content": augmented_prompt}])
 
-    #Step 3: generate an answer using Ollama
-    response = ollama.chat(model="qwen2.5:0.5b", messages=[{"role": "user", "content": augmented_prompt}])
-
-    #return answer
-    return {
-        "question": question,
-        "context": context,
-        "answer": response["message"]["content"]
-    }
+    return {"question": question, "context": context, "answer": response["message"]["content"]}
