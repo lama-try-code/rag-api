@@ -1,33 +1,34 @@
+"""Optional bootstrap script: load example.txt into the same collection the API uses.
+
+Run from the project root while Ollama is running:  python knowledge_base.py
+"""
+import hashlib
+import os
+
 import chromadb
 from chromadb.utils.embedding_functions.ollama_embedding_function import OllamaEmbeddingFunction
 
-# load text from example.txt and split into chunks
-with open("example.txt", "r") as f:
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "nomic-embed-text")
+CHROMA_PATH = os.getenv("CHROMA_PATH", "./chromadb")
+COLLECTION_NAME = os.getenv("COLLECTION_NAME", "example_collection")
+SOURCE = "example.txt"
+
+with open(SOURCE, "r", encoding="utf-8") as f:
     text = f.read()
 
-# split text into chunks by double newlines and remove empty chunks
-# strip() remove extra whitespace from each chunk => some chunks may be empty after stripping, so we filter them out with if chunk.strip()
-# alternative for each framework: trip, etc.
+# Split by blank lines and drop empty chunks
 chunks = [chunk.strip() for chunk in text.split("\n\n") if chunk.strip()]
+print(f"Loaded {len(chunks)} chunks from {SOURCE}")
 
-print(f"Loaded {len(chunks)} chunks from example.txt")
+client = chromadb.PersistentClient(path=CHROMA_PATH)
+ef = OllamaEmbeddingFunction(model_name=EMBEDDING_MODEL, url=OLLAMA_URL)
+collection = client.get_or_create_collection(COLLECTION_NAME, embedding_function=ef)
 
-# initalize a persistent client to store the collection on disk
-client = chromadb.PersistentClient(path="./chromadb")
-
-# connect to the Ollama embedding model running on localhost:11434
-ef = OllamaEmbeddingFunction(model_name="nomic-embed-text", url="http://localhost:11434")
-
-# create a collection to store the chunks and their embeddings
-# later for reuse
-collection = client.get_or_create_collection("example_collection", embedding_function=ef)
-
-# add the chunks to the collection
-collection.add(
+# Content-hash ids + upsert: running this script twice does not duplicate chunks
+collection.upsert(
     documents=chunks,
-    metadatas=[{"source": "example.txt"}] * len(chunks),
-    ids=[str(i) for i in range(len(chunks))],
+    metadatas=[{"source": SOURCE}] * len(chunks),
+    ids=[f"{SOURCE}_{hashlib.sha256(c.encode('utf-8')).hexdigest()[:16]}" for c in chunks],
 )
-
-print(f"Added {len(chunks)} chunks to the collection 'example_collection'")
-print("You can now query the collection using the 'query' method.")
+print(f"Upserted {len(chunks)} chunks into collection '{COLLECTION_NAME}'")

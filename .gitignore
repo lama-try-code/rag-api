@@ -12,3 +12,7 @@ learning-roadmap.md
 orchid-lab.md
 preferences.md
 __pycache__/
+chromadb/
+.env
+.venv/
+venv/
